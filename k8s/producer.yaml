@@ -1,0 +1,29 @@
+# Replays the test transactions once, then exits.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: producer
+spec:
+  # No automatic retry, which would send the transactions twice.
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: producer
+          image: needle-producer:local
+          imagePullPolicy: Never
+          env:
+            - { name: SPRING_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:19092" }
+            - { name: REPLAY_CSV_PATH, value: /data/test.csv }
+            - { name: REPLAY_LIMIT, value: "0" } # 0 sends every row
+          volumeMounts:
+            - name: test-data
+              mountPath: /data/test.csv
+              readOnly: true
+      volumes:
+        - name: test-data
+          # A file on the minikube node, copied there with "minikube cp".
+          hostPath:
+            path: /data/test.csv
+            type: File

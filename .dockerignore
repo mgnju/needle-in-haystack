@@ -3,3 +3,5 @@
 !requirements/api.txt
 !app.py
 !model/
+# minikube leaves out ignored files, the Dockerfile included.
+!Dockerfile

@@ -1,0 +1,44 @@
+# Sends scoring requests to the API from inside the cluster for one minute.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadtest-script
+data:
+  score.js: |
+    import http from "k6/http";
+    import { check } from "k6";
+
+    // 20 virtual users, each sending its next request as soon as the last one is answered.
+    export const options = { vus: 20, duration: "1m" };
+
+    // A made-up transaction: this measures speed, not model quality.
+    const transaction = { Amount: 42.5 };
+    for (let i = 1; i <= 28; i++) transaction[`V${i}`] = Math.random() * 2 - 1;
+    const body = JSON.stringify(transaction);
+    const params = { headers: { "Content-Type": "application/json" } };
+
+    export default function () {
+      const response = http.post("http://api:8000/score", body, params);
+      check(response, { "status is 200": (r) => r.status === 200 });
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loadtest
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:2.4.0
+          args: ["run", "/scripts/score.js"]
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+      volumes:
+        - name: script
+          configMap:
+            name: loadtest-script

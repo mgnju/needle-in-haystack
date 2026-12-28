@@ -1,10 +1,10 @@
 # needle-in-haystack
 
-Real-time credit card fraud detection: transactions stream through Kafka and are scored by a Python model service. Running it on Kubernetes, with monitoring, comes next.
+Real-time credit card fraud detection: transactions stream through Kafka and are scored by a Python model service. The pipeline also runs on a local Kubernetes cluster. Monitoring comes next.
 
 **Result so far:** on 56,962 unseen transactions, the model caught 53 of 75 frauds with 3 false alarms.
 
-**Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, GitHub Actions
+**Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, Kubernetes, k6, GitHub Actions
 
 ## Progress
 
@@ -12,7 +12,7 @@ Real-time credit card fraud detection: transactions stream through Kafka and are
 - [x] Better model (random forest and XGBoost, tracked in MLflow)
 - [x] Scoring API (FastAPI, with tests, Docker and CI)
 - [x] Kafka streaming (Spring Boot producer, Python consumer, retries and dead-letter topic)
-- [ ] Local Kubernetes deployment
+- [x] Local Kubernetes deployment (health checks, scaling and load test)
 - [ ] Monitoring
 
 ## Run it
@@ -58,6 +58,51 @@ To send fewer rows, set `REPLAY_LIMIT`. The first fraud is at row 1,868, so smal
 - Temporary errors are retried after 1, 2 and 4 seconds. If the API is still unreachable, the consumer exits without marking the message done, and reads it again after restarting.
 - Other repeated server errors go to the dead-letter topic.
 - Delivery is at-least-once, so an alert can be repeated after a restart.
+
+## Kubernetes
+
+The same pipeline on a local [minikube](https://minikube.sigs.k8s.io/) cluster. The manifests are in `k8s/`. The producer needs `data/test.csv`, as above.
+
+```bash
+minikube start --cpus=4
+minikube image build -t needle-api:local .
+minikube image build -t needle-consumer:local ./consumer
+minikube image build -t needle-producer:local ./producer
+kubectl apply -f k8s/api.yaml -f k8s/kafka.yaml -f k8s/consumer.yaml
+```
+
+Once `kubectl get pods` shows everything running (the consumer may restart until the topics exist), replay the test set:
+
+```bash
+minikube cp data/test.csv minikube:/data/test.csv
+minikube ssh "sudo chmod 644 /data/test.csv"
+kubectl apply -f k8s/producer.yaml
+kubectl logs -f deploy/consumer
+```
+
+To open the API docs at http://127.0.0.1:8000/docs, run `kubectl port-forward service/api 8000:8000`.
+
+### Load test
+
+`kubectl apply -f k8s/loadtest.yaml` sends requests to `/score` with 20 virtual users for one minute, from inside the cluster.
+
+| API pods | Requests per second | Average response | 95th percentile | Failures |
+| -------- | ------------------- | ---------------- | --------------- | -------- |
+| 1        | 541                 | 36.9 ms          | 55.0 ms         | 0        |
+| 3        | 1,384               | 14.4 ms          | 27.9 ms         | 0        |
+
+### Pipeline throughput
+
+`bash k8s/drain-test.sh <consumers>` queues the full test set, then times how fast the consumers clear it. With 3 API pods:
+
+| Consumers | Transactions per second |
+| --------- | ----------------------- |
+| 1         | 480                     |
+| 3         | 789                     |
+
+Each consumer waits for one score before sending the next, so the consumers limit the pipeline before the API does. Going from 1 to 3 gave 1.6 times the speed, not 3. Likely causes are shared CPU or uneven routing to API pods, which I have not measured. Concurrent or batch scoring in the consumer would be the next thing to try.
+
+These are single runs on one laptop (4 CPUs for the cluster), useful for comparison rather than as production capacity.
 
 ## Results
 
@@ -139,6 +184,7 @@ Fraud patterns, from the training set only (`python training/explore.py`):
 | `app.py`    | Scoring API                                      |
 | `producer/` | Spring Boot replay of test transactions          |
 | `consumer/` | Scores transactions and publishes alerts         |
+| `k8s/`      | Kubernetes manifests and load tests              |
 | `training/` | Split, exploration, experiments and model saving |
 | `model/`    | Saved model and threshold, used by the API       |
 | `tests/`    | API and consumer tests                           |
