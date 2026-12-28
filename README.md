@@ -6,15 +6,6 @@ Real-time credit card fraud detection: transactions stream through Kafka and are
 
 **Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, Kubernetes, k6, Prometheus, Grafana, GitHub Actions
 
-## Progress
-
-- [x] Baseline model (logistic regression)
-- [x] Better model (random forest and XGBoost, tracked in MLflow)
-- [x] Scoring API (FastAPI, with tests, Docker and CI)
-- [x] Kafka streaming (Spring Boot producer, Python consumer, retries and dead-letter topic)
-- [x] Local Kubernetes deployment (health checks, scaling and load test)
-- [x] Monitoring (Prometheus, Grafana and a drift check)
-
 ## Run it
 
 The trained model is included, so you don't need the dataset to try the API.
@@ -126,11 +117,11 @@ Then open http://localhost:3000/d/needle. No login is needed, which is only suit
 
 `python training/drift.py` checks whether newer data still looks like what the model learned from, using the Population Stability Index (PSI). Under 0.1 is usually read as stable, and 0.25 or more as a major shift. It needs the files in `data/`.
 
-| Test set compared with             | Result                             |
-| ---------------------------------- | ---------------------------------- |
-| Training data, column by column    | 13 stable, 9 moderate, 7 major     |
-| Validation data, model scores      | PSI 0.005 (stable)                 |
-| Validation data, share flagged     | 0.077% then, 0.098% in the test set |
+| Test set compared with          | Result                              |
+| ------------------------------- | ----------------------------------- |
+| Training data, column by column | 13 stable, 9 moderate, 7 major      |
+| Validation data, model scores   | PSI 0.005 (stable)                  |
+| Validation data, share flagged  | 0.077% then, 0.098% in the test set |
 
 Many inputs shifted, but the model's scores did not, and it performed well on the test set. The data covers only two days, so part of the shift may be time of day. I have not tested that.
 
