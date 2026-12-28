@@ -11,6 +11,10 @@ spec:
     metadata:
       labels:
         app: api
+      # Read by Prometheus: collect /metrics from this pod, on this port.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
     spec:
       containers:
         - name: api

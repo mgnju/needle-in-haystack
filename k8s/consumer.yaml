@@ -11,11 +11,17 @@ spec:
     metadata:
       labels:
         app: consumer
+      # Read by Prometheus: collect /metrics from this pod, on this port.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8001"
     spec:
       containers:
         - name: consumer
           image: needle-consumer:local
           imagePullPolicy: Never
+          ports:
+            - containerPort: 8001
           env:
             - { name: KAFKA_BOOTSTRAP, value: "kafka:19092" }
             - { name: API_URL, value: "http://api:8000" }

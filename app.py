@@ -2,15 +2,34 @@
 
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pandas as pd
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from xgboost import XGBClassifier
+
+
+REQUESTS = Counter("needle_requests", "Requests to /score", ["status"])
+LATENCY = Histogram(
+    "needle_request_seconds",
+    "Time taken to answer /score",
+    buckets=(0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1),
+)
+PREDICTIONS = Counter("needle_predictions", "Transactions scored", ["result"])
+SCORES = Histogram(
+    "needle_fraud_score",
+    "Fraud scores given by the model",
+    buckets=(0.01, 0.1, 0.25, 0.5, 0.705, 0.9, 1.0),
+)
+# Start both at zero, so graphs don't begin with gaps.
+PREDICTIONS.labels("fraud")
+PREDICTIONS.labels("legitimate")
 
 
 class _Strict(BaseModel):
@@ -48,6 +67,27 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="needle-in-haystack", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def measure(request: Request, call_next):
+    """Count and time scoring requests, including rejected ones."""
+    if request.url.path != "/score":
+        return await call_next(request)
+    start = time.perf_counter()
+    status = 500  # what the client gets if the request raises
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        REQUESTS.labels(str(status)).inc()
+        LATENCY.observe(time.perf_counter() - start)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
     # Leave the rejected value out of the reply: NaN and infinity can't be written as JSON.
@@ -66,4 +106,7 @@ def score(transaction: Transaction, request: Request):
     # Put the columns in the order the model was trained with.
     row = pd.DataFrame([transaction.model_dump()])[state.features]
     probability = float(state.model.predict_proba(row)[0, 1])
-    return Score(score=probability, is_fraud=probability >= state.threshold)
+    is_fraud = probability >= state.threshold
+    SCORES.observe(probability)
+    PREDICTIONS.labels("fraud" if is_fraud else "legitimate").inc()
+    return Score(score=probability, is_fraud=is_fraud)

@@ -7,7 +7,8 @@ import signal
 import time
 
 import requests
-from confluent_kafka import Consumer, KafkaException, Producer
+from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from prometheus_client import Counter, Gauge, start_http_server
 
 BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
@@ -15,6 +16,13 @@ INPUT_TOPIC = "transactions"
 ALERT_TOPIC = "alerts"
 DEAD_LETTER_TOPIC = "transactions.DLT"
 RETRY_DELAYS = (1, 2, 4)  # seconds to wait before each retry
+METRICS_PORT = int(os.environ.get("METRICS_PORT", "8001"))
+
+MESSAGES = Counter("needle_consumer_messages", "Messages handled", ["outcome"])
+RETRIES = Counter("needle_consumer_retries", "Scoring calls that were retried")
+LAG = Gauge("needle_consumer_lag", "Messages waiting to be read", ["partition"])
+for outcome in ("legitimate", "alert", "dead_letter"):
+    MESSAGES.labels(outcome)
 
 log = logging.getLogger("consumer")
 
@@ -57,6 +65,7 @@ def score_with_retries(payload, session, api_url, sleep=time.sleep):
         except requests.RequestException as error:
             if delay is not None:
                 log.warning("scoring failed, retrying in %ss: %s", delay, error)
+                RETRIES.inc()
                 sleep(delay)
             elif api_unavailable(error):
                 # Don't dead-letter good transactions because of an outage: stop without
@@ -78,6 +87,15 @@ def publish(producer, topic, key, value, headers=None):
     )
     if producer.flush(10) or errors:
         raise RuntimeError(f"Could not publish to {topic}: {errors or 'timed out'}")
+
+
+def record_lag(consumer, message):
+    """Note how far behind the end of its partition this message was."""
+    partition = TopicPartition(message.topic(), message.partition())
+    # "cached" uses what the consumer already knows, without asking the broker.
+    _, end = consumer.get_watermark_offsets(partition, cached=True)
+    if end >= 0:
+        LAG.labels(str(message.partition())).set(max(end - message.offset() - 1, 0))
 
 
 def main():
@@ -103,8 +121,10 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    start_http_server(METRICS_PORT)  # serves /metrics from a background thread
     processed = alerts = dead = 0
-    consumer.subscribe([INPUT_TOPIC])
+    # After a rebalance, forget partitions that may now belong to another consumer.
+    consumer.subscribe([INPUT_TOPIC], on_revoke=lambda *_: LAG.clear())
     try:
         with requests.Session() as session:  # reuses the connection to the API
             while running:
@@ -126,13 +146,16 @@ def main():
                         headers={"error": str(error)},
                     )
                     dead += 1
+                    MESSAGES.labels("dead_letter").inc()
                     log.warning("DEAD-LETTER key=%s: %s", message.key(), error)
                 else:
+                    MESSAGES.labels("alert" if alert else "legitimate").inc()
                     if alert:
                         publish(producer, ALERT_TOPIC, alert["id"], json.dumps(alert))
                         alerts += 1
                         log.info("ALERT %s score=%.3f", alert["id"], alert["score"])
                 consumer.store_offsets(message)
+                record_lag(consumer, message)
 
                 processed += 1
                 if processed % 1000 == 0:

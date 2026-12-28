@@ -3,7 +3,9 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from consumer import BadMessage, publish, score, score_with_retries
+from prometheus_client import REGISTRY
+
+from consumer import LAG, BadMessage, publish, record_lag, score, score_with_retries
 
 PAYLOAD = b'{"id": "tx-000001", "features": {"Amount": 1.0}}'
 
@@ -70,3 +72,16 @@ def test_repeated_server_error_is_dead_lettered():
     with pytest.raises(BadMessage):
         score_with_retries(PAYLOAD, session, "http://api", sleep=MagicMock())
     assert session.post.call_count == 4
+
+
+@pytest.mark.parametrize("end, expected", [(10, 4), (-1001, None)], ids=["known", "not yet known"])
+def test_lag_is_recorded_once_the_end_is_known(end, expected):
+    LAG.clear()
+    consumer, message = MagicMock(), MagicMock()
+    message.topic.return_value, message.partition.return_value = "transactions", 0
+    message.offset.return_value = 5
+    consumer.get_watermark_offsets.return_value = (0, end)
+
+    record_lag(consumer, message)
+
+    assert REGISTRY.get_sample_value("needle_consumer_lag", {"partition": "0"}) == expected

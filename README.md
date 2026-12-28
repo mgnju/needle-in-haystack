@@ -1,10 +1,10 @@
 # needle-in-haystack
 
-Real-time credit card fraud detection: transactions stream through Kafka and are scored by a Python model service. The pipeline also runs on a local Kubernetes cluster. Monitoring comes next.
+Real-time credit card fraud detection: transactions stream through Kafka and are scored by a Python model service. The pipeline also runs on a local Kubernetes cluster, with Prometheus and Grafana monitoring and a data drift check.
 
 **Result so far:** on 56,962 unseen transactions, the model caught 53 of 75 frauds with 3 false alarms.
 
-**Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, Kubernetes, k6, GitHub Actions
+**Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, Kubernetes, k6, Prometheus, Grafana, GitHub Actions
 
 ## Progress
 
@@ -13,7 +13,7 @@ Real-time credit card fraud detection: transactions stream through Kafka and are
 - [x] Scoring API (FastAPI, with tests, Docker and CI)
 - [x] Kafka streaming (Spring Boot producer, Python consumer, retries and dead-letter topic)
 - [x] Local Kubernetes deployment (health checks, scaling and load test)
-- [ ] Monitoring
+- [x] Monitoring (Prometheus, Grafana and a drift check)
 
 ## Run it
 
@@ -104,6 +104,36 @@ Each consumer waits for one score before sending the next, so the consumers limi
 
 These are single runs on one laptop (4 CPUs for the cluster), useful for comparison rather than as production capacity.
 
+## Monitoring
+
+The API and consumer expose Prometheus metrics: request rate and latency, fraud scores, messages by outcome, retries and consumer lag.
+
+![Grafana dashboard while 3 consumers clear the test set](docs/dashboard.png)
+
+_3 consumers and 1 API pod clearing the full test set._
+
+To add Prometheus and Grafana to the cluster:
+
+```bash
+kubectl create configmap grafana-dashboard --from-file=k8s/dashboard.json
+kubectl apply -f k8s/monitoring.yaml
+kubectl port-forward service/grafana 3000:3000
+```
+
+Then open http://localhost:3000/d/needle. No login is needed, which is only suitable for a local cluster.
+
+## Data drift
+
+`python training/drift.py` checks whether newer data still looks like what the model learned from, using the Population Stability Index (PSI). Under 0.1 is usually read as stable, and 0.25 or more as a major shift. It needs the files in `data/`.
+
+| Test set compared with             | Result                             |
+| ---------------------------------- | ---------------------------------- |
+| Training data, column by column    | 13 stable, 9 moderate, 7 major     |
+| Validation data, model scores      | PSI 0.005 (stable)                 |
+| Validation data, share flagged     | 0.077% then, 0.098% in the test set |
+
+Many inputs shifted, but the model's scores did not, and it performed well on the test set. The data covers only two days, so part of the shift may be time of day. I have not tested that.
+
 ## Results
 
 Only about 0.17% of transactions are fraud, so a model that flags nothing would be over 99.8% accurate. I use precision, recall and PR-AUC instead.
@@ -136,6 +166,8 @@ The baseline uses the default 0.5 threshold. XGBoost uses 0.705, tuned for best 
 
 - With only 75 frauds in the test set, small differences between models may be noise.
 - `V1`-`V28` are anonymized, so it's hard to explain a prediction in plain terms.
+- The drift check runs on demand against a file, not on the live stream.
+- There are no alerting rules, and Prometheus history is lost when its pod restarts.
 
 ## Train it yourself
 
@@ -184,8 +216,9 @@ Fraud patterns, from the training set only (`python training/explore.py`):
 | `app.py`    | Scoring API                                      |
 | `producer/` | Spring Boot replay of test transactions          |
 | `consumer/` | Scores transactions and publishes alerts         |
-| `k8s/`      | Kubernetes manifests and load tests              |
-| `training/` | Split, exploration, experiments and model saving |
+| `k8s/`      | Kubernetes manifests, load tests and dashboard   |
+| `training/` | Split, experiments, model saving and drift check |
 | `model/`    | Saved model and threshold, used by the API       |
-| `tests/`    | API and consumer tests                           |
+| `tests/`    | API, consumer and drift tests                    |
 | `data/`     | Generated splits (not committed)                 |
+| `docs/`     | Images used in this README                       |

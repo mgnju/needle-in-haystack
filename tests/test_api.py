@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from prometheus_client import REGISTRY
 from fastapi.testclient import TestClient
 
 from app import app
@@ -70,3 +71,16 @@ def test_non_finite_numbers_are_rejected(client, value):
     text = json.dumps(transaction(V1="PLACEHOLDER")).replace('"PLACEHOLDER"', value)
     response = client.post("/score", content=text, headers={"Content-Type": "application/json"})
     assert response.status_code == 422
+
+
+def test_metrics_count_scored_transactions(client):
+    def scored():
+        return sum(
+            REGISTRY.get_sample_value("needle_predictions_total", {"result": result})
+            for result in ("fraud", "legitimate")
+        )
+
+    before = scored()
+    client.post("/score", json=transaction())
+    assert scored() == before + 1
+    assert "needle_request_seconds" in client.get("/metrics").text
