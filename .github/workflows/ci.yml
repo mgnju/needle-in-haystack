@@ -34,3 +34,19 @@ jobs:
       - name: Show container logs
         if: failure()
         run: docker logs api
+
+  producer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The Dockerfile runs "mvn package", so this compiles and tests the Java code.
+      - run: docker build -t needle-producer ./producer
+
+  consumer:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t needle-consumer ./consumer
+      - name: Check that the image has everything it imports
+        run: docker run --rm --entrypoint python needle-consumer -c "import consumer"
