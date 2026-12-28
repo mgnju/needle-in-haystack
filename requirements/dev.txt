@@ -1,3 +1,4 @@
 -r training.txt
+-r ../consumer/requirements.txt
 pytest
 httpx

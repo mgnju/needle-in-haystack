@@ -1,34 +1,63 @@
 # needle-in-haystack
 
-Credit card fraud detection, from model training to a scoring API. The goal is a real-time system: transactions streamed through Kafka to a Python scoring service on Kubernetes.
+Real-time credit card fraud detection: transactions stream through Kafka and are scored by a Python model service. Running it on Kubernetes, with monitoring, comes next.
 
 **Result so far:** on 56,962 unseen transactions, the model caught 53 of 75 frauds with 3 false alarms.
 
-**Built with:** Python, XGBoost, scikit-learn, MLflow, FastAPI, Docker, GitHub Actions
+**Built with:** Python, Java, Spring Boot, Kafka, XGBoost, scikit-learn, MLflow, FastAPI, Docker, GitHub Actions
 
 ## Progress
 
 - [x] Baseline model (logistic regression)
 - [x] Better model (random forest and XGBoost, tracked in MLflow)
 - [x] Scoring API (FastAPI, with tests, Docker and CI)
-- [ ] Kafka streaming (Spring Boot producer, Python consumer)
+- [x] Kafka streaming (Spring Boot producer, Python consumer, retries and dead-letter topic)
 - [ ] Local Kubernetes deployment
 - [ ] Monitoring
 
-## Run the API
+## Run it
 
-The trained model is included, so you don't need the dataset.
+The trained model is included, so you don't need the dataset to try the API.
 
 ```bash
-docker compose up --build
+docker compose up --build   # starts the API, Kafka and the consumer
 ```
 
-Then open http://127.0.0.1:8000/docs to try it in the browser.
+Then open http://127.0.0.1:8000/docs to try the API in the browser.
 
 | Endpoint      | What it does                                                  |
 | ------------- | ------------------------------------------------------------- |
 | `GET /health` | Checks that the service is up                                 |
 | `POST /score` | Takes `V1`-`V28` and `Amount`, returns `score` and `is_fraud` |
+
+## Streaming
+
+```mermaid
+flowchart LR
+    P[Spring Boot producer] --> T[[transactions]]
+    T --> C[Python consumer]
+    C <-->|POST /score| A[FastAPI and XGBoost]
+    C -->|flagged| AL[[alerts]]
+    C -->|failed| D[[transactions.DLT]]
+```
+
+The producer replays the test transactions, so it needs `data/test.csv`. Create it first by following [Train it yourself](#train-it-yourself) up to `python training/split.py`. Then, with `docker compose up` running:
+
+```bash
+docker compose run --rm --build producer   # sends all 56,962 test transactions
+docker compose logs -f consumer            # alerts and progress
+```
+
+Replaying the full test set published 56 alerts, matching the model's offline results, with nothing on the dead-letter topic.
+
+To send fewer rows, set `REPLAY_LIMIT`. The first fraud is at row 1,868, so small runs raise no alerts.
+
+**Failure handling**
+
+- Unreadable or rejected (4xx) messages go straight to `transactions.DLT`, with the reason in an `error` header.
+- Temporary errors are retried after 1, 2 and 4 seconds. If the API is still unreachable, the consumer exits without marking the message done, and reads it again after restarting.
+- Other repeated server errors go to the dead-letter topic.
+- Delivery is at-least-once, so an alert can be repeated after a restart.
 
 ## Results
 
@@ -108,7 +137,9 @@ Fraud patterns, from the training set only (`python training/explore.py`):
 | Path        | Contents                                         |
 | ----------- | ------------------------------------------------ |
 | `app.py`    | Scoring API                                      |
+| `producer/` | Spring Boot replay of test transactions          |
+| `consumer/` | Scores transactions and publishes alerts         |
 | `training/` | Split, exploration, experiments and model saving |
 | `model/`    | Saved model and threshold, used by the API       |
-| `tests/`    | API tests                                        |
+| `tests/`    | API and consumer tests                           |
 | `data/`     | Generated splits (not committed)                 |
